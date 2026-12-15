@@ -3,7 +3,9 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import os
+import re
 import secrets
 import time
 from datetime import datetime, timezone
@@ -350,18 +352,22 @@ def parse_int(value: Any) -> int | None:
     if value is None or value == "":
         return None
     try:
-        return int(float(str(value).replace(",", "").strip()))
+        number = float(str(value).replace(",", "").strip())
     except ValueError:
         return None
+    if not math.isfinite(number):
+        return None
+    return int(number)
 
 
 def parse_percentage(value: Any) -> float | None:
     if value is None or value == "":
         return None
     try:
-        return float(str(value).replace("%", "").replace(",", "").strip())
+        number = float(str(value).replace("%", "").replace(",", "").strip())
     except ValueError:
         return None
+    return number if math.isfinite(number) else None
 
 
 def seller_filter_exclusion_reason(item: dict[str, Any]) -> str | None:
@@ -436,7 +442,7 @@ def is_china_location(item: dict[str, Any]) -> bool:
     ]
     normalized = " ".join(str(value).lower() for value in values if value)
     country = str(location.get("country") or "").upper()
-    return "china" in normalized or country == "CN"
+    return re.search(r"\bchina\b", normalized) is not None or country == "CN"
 
 
 def risk_rank(level: str) -> int:
