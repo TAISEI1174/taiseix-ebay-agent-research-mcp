@@ -96,12 +96,17 @@ def test_prefix_round_trip():
 # --------------------------------------------------------------------------- parsing
 
 
-@pytest.mark.parametrize("value,expected", [(None, None), ("", None), ("1,234", 1234), ("7.9", 7), ("abc", None)])
+@pytest.mark.parametrize(
+    "value,expected",
+    [(None, None), ("", None), ("1,234", 1234), ("7.9", 7), ("abc", None), ("inf", None), ("1e400", None), ("nan", None)],
+)
 def test_parse_int(value, expected):
     assert server.parse_int(value) == expected
 
 
-@pytest.mark.parametrize("value,expected", [(None, None), ("98.5%", 98.5), (100, 100.0), ("n/a", None)])
+@pytest.mark.parametrize(
+    "value,expected", [(None, None), ("98.5%", 98.5), (100, 100.0), ("n/a", None), ("nan", None), ("inf%", None)]
+)
 def test_parse_percentage(value, expected):
     assert server.parse_percentage(value) == expected
 
@@ -148,6 +153,26 @@ def test_risk_high_for_china_location():
     risk = server.evaluate_research_risk(card_item(itemLocation={"country": "CN"}))
     assert risk["location_risk"] == "HIGH"
     assert risk["research_risk"] == "HIGH"
+
+
+def test_unreadable_seller_numbers_are_missing_not_a_crash_or_a_pass():
+    risk = server.evaluate_research_risk(card_item(seller={"feedbackScore": "inf", "feedbackPercentage": "nan"}))
+    assert risk["seller_risk"] == "MEDIUM"
+    assert "missing" in risk["reason"]
+
+
+@pytest.mark.parametrize(
+    "location,expected",
+    [
+        ({"country": "CN"}, True),
+        ({"countryName": "China"}, True),
+        ({"city": "Shenzhen", "stateOrProvince": "Guangdong, China"}, True),
+        ({"city": "Chinandega", "country": "NI"}, False),
+        ({"city": "Chinatown", "country": "US"}, False),
+    ],
+)
+def test_is_china_location(location, expected):
+    assert server.is_china_location({"itemLocation": location}) is expected
 
 
 def test_risk_high_for_non_card_category():
