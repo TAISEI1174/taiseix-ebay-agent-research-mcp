@@ -368,3 +368,77 @@ def test_render_hostname_is_allowed(monkeypatch):
     settings = server.build_transport_security_settings()
     assert "svc.onrender.com" in settings.allowed_hosts
     assert "https://svc.onrender.com" in settings.allowed_origins
+
+
+# --------------------------------------------------------------------------- money: what the buyer would actually pay
+
+
+def ship(value, currency="USD", cost_type="FIXED"):
+    return {"shippingCost": {"value": value, "currency": currency}, "shippingCostType": cost_type}
+
+
+def research_line(item, label):
+    lines = server.build_research_text([item], query="q").splitlines()
+    return next(line for line in lines if line.startswith(f"{label}: "))[len(label) + 2 :]
+
+
+@pytest.mark.parametrize(
+    "item,expected",
+    [
+        (card_item(shippingOptions=[ship("4.99")]), "17.49 USD"),
+        (card_item(shippingOptions=[ship("0.00")]), "12.50 USD"),  # free shipping
+        (card_item(shippingOptions=[ship("9.00"), ship("3.25"), ship("6.00")]), "15.75 USD"),  # cheapest option
+        (card_item(price={"value": "0.10", "currency": "USD"}, shippingOptions=[ship("0.20")]), "0.30 USD"),  # no float error
+        (card_item(shippingOptions=[ship("1,000.00")]), "1012.50 USD"),
+        (card_item(), ""),  # no shipping quoted: unknown, not "price only"
+        (card_item(shippingOptions=[{"shippingCostType": "CALCULATED"}]), ""),
+        (card_item(shippingOptions=[ship("500", "JPY")]), ""),  # never add two currencies
+        (card_item(shippingOptions=[ship("-1.00")]), ""),
+        (card_item(shippingOptions=[ship("nan")]), ""),
+        (card_item(price={}, shippingOptions=[ship("4.99")]), ""),
+    ],
+)
+def test_total_with_shipping(item, expected):
+    assert server.total_with_shipping(item) == expected
+    assert research_line(item, "TotalWithShipping") == expected
+
+
+def test_auction_total_uses_current_bid_not_start_price():
+    item = card_item(
+        buyingOptions=["AUCTION"],
+        price={"value": "0.99", "currency": "USD"},
+        currentBidPrice={"value": "45.00", "currency": "USD"},
+        shippingOptions=[ship("5.00")],
+    )
+    assert research_line(item, "CurrentBid") == "45.00 USD"
+    assert research_line(item, "TotalWithShipping") == "50.00 USD"
+
+
+def test_auction_with_buy_it_now_totals_the_buy_it_now_price():
+    item = card_item(
+        buyingOptions=["AUCTION", "FIXED_PRICE"],
+        price={"value": "60.00", "currency": "USD"},
+        currentBidPrice={"value": "1.00", "currency": "USD"},
+        shippingOptions=[ship("5.00")],
+    )
+    assert research_line(item, "CurrentBid") == "1.00 USD"
+    assert research_line(item, "TotalWithShipping") == "65.00 USD"
+
+
+def test_fixed_price_item_has_empty_current_bid():
+    assert research_line(card_item(buyingOptions=["FIXED_PRICE"]), "CurrentBid") == ""
+
+
+def test_converted_price_shows_the_sellers_own_currency():
+    item = card_item(price={"value": "33.50", "currency": "USD", "convertedFromValue": "5000", "convertedFromCurrency": "JPY"})
+    assert research_line(item, "Price") == "33.50"
+    assert research_line(item, "PriceBeforeConversion") == "5000 JPY"
+    assert research_line(card_item(), "PriceBeforeConversion") == ""
+
+
+def test_money_lines_sit_next_to_price_in_every_item_block():
+    text = server.build_research_text([card_item(), card_item(itemId="v1|2|0")], query="q")
+    labels = [line.split(":", 1)[0] for line in text.splitlines()]
+    block = labels[labels.index("Price") : labels.index("Price") + 5]
+    assert block == ["Price", "Currency", "PriceBeforeConversion", "CurrentBid", "TotalWithShipping"]
+    assert labels.count("TotalWithShipping") == 2

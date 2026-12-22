@@ -9,6 +9,7 @@ import re
 import secrets
 import time
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import quote, urlparse
 
@@ -339,6 +340,57 @@ def best_price(item: dict[str, Any]) -> tuple[str, str]:
     return "", ""
 
 
+def parse_money(value: Any) -> Decimal | None:
+    if value is None or value == "":
+        return None
+    try:
+        number = Decimal(str(value).replace(",", "").strip())
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() and number >= 0 else None
+
+
+def current_bid(item: dict[str, Any]) -> tuple[str, str]:
+    """The highest bid on an auction; eBay returns it only for auction items."""
+    return amount_value(item.get("currentBidPrice"))
+
+
+def original_price(item: dict[str, Any]) -> str:
+    """The seller's own price before eBay converted it to the marketplace currency."""
+    price = item.get("price") or {}
+    value, currency = price.get("convertedFromValue"), price.get("convertedFromCurrency")
+    return f"{value} {currency}" if value and currency else ""
+
+
+def cheapest_shipping(item: dict[str, Any]) -> tuple[Decimal | None, str]:
+    """Lowest shipping cost eBay quoted, or (None, "") when no option has a cost."""
+    best: tuple[Decimal | None, str] = (None, "")
+    for option in item.get("shippingOptions") or []:
+        value, currency = amount_value(option.get("shippingCost"))
+        cost = parse_money(value)
+        if cost is not None and (best[0] is None or cost < best[0]):
+            best = (cost, currency)
+    return best
+
+
+def total_with_shipping(item: dict[str, Any]) -> str:
+    """Price + cheapest quoted shipping, only when both are known in one currency.
+
+    Uses the current bid for an auction-only listing, because that is what the
+    buyer would pay now; a Buy It Now price wins when the listing still has one.
+    """
+    buying_options = item.get("buyingOptions") or []
+    if "AUCTION" in buying_options and "FIXED_PRICE" not in buying_options and item.get("currentBidPrice"):
+        value, currency = current_bid(item)
+    else:
+        value, currency = best_price(item)
+    price = parse_money(value)
+    shipping, shipping_currency = cheapest_shipping(item)
+    if price is None or shipping is None or not currency or currency != shipping_currency:
+        return ""
+    return f"{(price + shipping).quantize(Decimal('0.01'))} {currency}"
+
+
 def seller_info(item: dict[str, Any]) -> dict[str, str]:
     seller = item.get("seller") or {}
     return {
@@ -540,6 +592,9 @@ def build_research_text(items: list[dict[str, Any]], query: str) -> str:
                 f"Title: {one_line(item.get('title'))}",
                 f"Price: {price}",
                 f"Currency: {currency}",
+                f"PriceBeforeConversion: {one_line(original_price(item))}",
+                f"CurrentBid: {' '.join(part for part in current_bid(item) if part)}",
+                f"TotalWithShipping: {total_with_shipping(item)}",
                 f"Condition: {one_line(item.get('condition'))}",
                 f"BuyingOptions: {', '.join(item.get('buyingOptions') or [])}",
                 f"ItemURL: {one_line(item.get('itemWebUrl') or item.get('itemAffiliateWebUrl'))}",
